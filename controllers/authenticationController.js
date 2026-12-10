@@ -4,6 +4,7 @@ const { generateAccessToken, generateRefreshToken, verifyRefreshToken, hashPassw
 const config = require("../config/index");
 const { errorHandler } = require("../utils/errorhandler");
 const jwt = require('jsonwebtoken');
+const axios = require('axios');
 const emailQueue = require("../services/emailingService");
 
 const timestamp = Date.now();
@@ -17,10 +18,11 @@ const formatter = new Intl.DateTimeFormat('en-US', {
      hour12: false
 });
 
+const isProd = config.env === 'production';
 const cookieOptions = {
      httpOnly: true,
-     secure: true,
-     sameSite: 'none',
+     secure: isProd,
+     sameSite: isProd ? 'none' : 'lax',
 }
 
 const LoginController = async (req, res) => {
@@ -353,4 +355,159 @@ const UserRefreshTokenController = async (req, res) => {
      }
 }
 
-module.exports = { LoginController, UserRefreshTokenController, NewUserRegistrationController, RequestForgetPasswordLinkController, ResetUserPasswordController, LogOutController }
+const getFrontendLoginUrl = () => {
+     const domain = (config.client.domain || 'http://localhost:5173').replace(/\/+$/, '');
+     return `${domain}/login`;
+};
+
+const safeRedirectPath = (value) => {
+     if (typeof value === 'string' && value.startsWith('/') && !value.startsWith('//')) {
+          return value;
+     }
+     return '/dashboard';
+};
+
+const GoogleAuthRedirectController = (req, res) => {
+     const { clientId, callbackUrl } = config.google;
+     const loginUrl = getFrontendLoginUrl();
+
+     if (!clientId || !callbackUrl) {
+          logger.error('Google OAuth is not configured (missing GOOGLE_CLIENT_ID or GOOGLE_CALLBACK_URL)');
+          return res.redirect(
+               `${loginUrl}?oauthError=${encodeURIComponent('Google sign-in is not configured. Please use the normal login process.')}`
+          );
+     }
+
+     const state = encodeURIComponent(safeRedirectPath(req.query?.redirect));
+     const params = new URLSearchParams({
+          client_id: clientId,
+          redirect_uri: callbackUrl,
+          response_type: 'code',
+          scope: 'openid email profile',
+          prompt: 'select_account',
+          state,
+     });
+
+     return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+};
+
+async function exchangeGoogleCodeForUser(code) {
+     const { clientId, clientSecret, callbackUrl } = config.google;
+     if (!clientId || !clientSecret || !callbackUrl) {
+          return { ok: false, error: 'Google sign-in is not configured. Please use the normal login process.' };
+     }
+
+     const tokenRes = await axios.post(
+          'https://oauth2.googleapis.com/token',
+          new URLSearchParams({
+               code: String(code),
+               client_id: clientId,
+               client_secret: clientSecret,
+               redirect_uri: callbackUrl,
+               grant_type: 'authorization_code',
+          }).toString(),
+          { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }
+     );
+
+     const googleAccessToken = tokenRes.data?.access_token;
+     if (!googleAccessToken) {
+          return { ok: false, error: 'Invalid user. Please use the normal login process.' };
+     }
+
+     const userInfoRes = await axios.get('https://www.googleapis.com/oauth2/v2/userinfo', {
+          headers: { Authorization: `Bearer ${googleAccessToken}` },
+     });
+
+     const googleEmail = String(userInfoRes.data?.email || '').trim().toLowerCase();
+     if (!googleEmail) {
+          return { ok: false, error: 'Invalid user. Please use the normal login process.' };
+     }
+
+     // Use email as the primary key to verify user exists in DB
+     const user = await UserModel.findOne({ email: googleEmail });
+     if (!user) {
+          logger.warn(`Google OAuth rejected: email ${googleEmail} not found in DB`);
+          return { ok: false, notFound: true, error: 'Invalid user. Please use the normal login process.' };
+     }
+
+     const [accessToken, refreshToken] = await Promise.all([
+          generateAccessToken(user),
+          generateRefreshToken(user),
+     ]);
+
+     return { ok: true, user, googleEmail, accessToken, refreshToken };
+}
+
+const GoogleAuthCallbackController = async (req, res) => {
+     const loginUrl = getFrontendLoginUrl();
+     const { code, error, state } = req.query || {};
+     const redirectPath = safeRedirectPath(state ? decodeURIComponent(String(state)) : '/dashboard');
+
+     if (error || !code) {
+          return res.redirect(
+               `${loginUrl}?oauthError=${encodeURIComponent('Google authentication was cancelled or failed. Please use the normal login process.')}`
+          );
+     }
+
+     try {
+          const result = await exchangeGoogleCodeForUser(code);
+          if (!result.ok) {
+               return res.redirect(`${loginUrl}?oauthError=${encodeURIComponent(result.error)}`);
+          }
+
+          res.cookie('accessToken', result.accessToken, {
+               ...cookieOptions,
+               maxAge: 30 * 60 * 1000,
+          });
+          res.cookie('refreshToken', result.refreshToken, {
+               ...cookieOptions,
+               maxAge: 7 * 24 * 60 * 60 * 1000,
+          });
+
+          logger.info(`${result.googleEmail} logged in via Google OAuth`);
+          return res.redirect(
+               `${loginUrl}?oauthToken=${encodeURIComponent(result.accessToken)}&redirect=${encodeURIComponent(redirectPath)}`
+          );
+     } catch (err) {
+          logger.error(`Google OAuth callback failed: ${err.message}`);
+          return res.redirect(
+               `${loginUrl}?oauthError=${encodeURIComponent('Google sign-in failed. Please use the normal login process.')}`
+          );
+     }
+};
+
+const GoogleCodeExchangeController = async (req, res) => {
+     const { code } = req.body || {};
+     if (!code) {
+          return res.status(400).json({ message: 'Authorization code is required' });
+     }
+
+     try {
+          const result = await exchangeGoogleCodeForUser(code);
+          if (!result.ok) {
+               return res.status(result.notFound ? 404 : 400).json({ message: result.error });
+          }
+
+          res.cookie('accessToken', result.accessToken, {
+               ...cookieOptions,
+               maxAge: 30 * 60 * 1000,
+          });
+          res.cookie('refreshToken', result.refreshToken, {
+               ...cookieOptions,
+               maxAge: 7 * 24 * 60 * 60 * 1000,
+          });
+
+          logger.info(`${result.googleEmail} logged in via Google OAuth exchange`);
+          return res.status(200).json({
+               message: 'User Logged In Successfully',
+               token: result.accessToken,
+          });
+     } catch (err) {
+          logger.error(`Google OAuth exchange failed: ${err.message}`);
+          return res.status(400).json({
+               message: 'Google sign-in failed. Please use the normal login process.',
+          });
+     }
+};
+
+module.exports = { LoginController, UserRefreshTokenController, NewUserRegistrationController, RequestForgetPasswordLinkController, ResetUserPasswordController, LogOutController, GoogleAuthRedirectController, GoogleAuthCallbackController, GoogleCodeExchangeController }

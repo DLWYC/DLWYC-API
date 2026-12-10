@@ -11,7 +11,7 @@ const authenticateToken = (req, res, next) => {
      // Check if the token exist
      if (!token) {
           logger.error(`Access Denied: No Token Provided`)
-          return res.status(401).json({ message: 'Access Denied: No Token Provided' })
+          return res.status(401).json({ message: 'AUTH_TOKEN_EXPIRED' })
      }
 
      try {
@@ -21,7 +21,7 @@ const authenticateToken = (req, res, next) => {
      }
      catch (error) {
           logger.error(`Invalid Token: ${error.message}`)
-          return res.status(403).json({ message: 'Invalid Token' })
+          return res.status(401).json({ message: 'AUTH_TOKEN_EXPIRED' })
      }
 }
 

@@ -6,7 +6,7 @@ const logger = require('../config/logger');
 
 const resend = new Resend(config.nodemailer.auth.pass)
 
-const wait = (ms) => new Promise((resolve, ms)=> setTimout(ms))
+const wait = (ms) => new Promise((resolve, ms)=> setTimeout(ms))
 
 const sendEmailWorker = async (task) => {
      const maxAttempt = 3

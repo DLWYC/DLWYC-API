@@ -1,8 +1,8 @@
 const mongoose = require("mongoose");
 const { isEmail, isMobilePhone } = require("validator");
 const bcrypt = require('bcrypt')
-const config = require('../config/index')
-const jwt = require('jsonwebtoken')
+// const config = require('../config/index')
+// const jwt = require('jsonwebtoken')
 const logger = require('../config/logger')
 const { generateUniqueId } = require('../utils/uniqueIdGenerator')
 
@@ -105,7 +105,7 @@ const UserSchema = new mongoose.Schema(
 );
 
 
-UserSchema.index({ uniqueID: 1, fullName: 1 }, { unique: true });
+UserSchema.index({ uniqueID: 1 }, { unique: true });
 UserSchema.index({ email: 1 }, { unique: true });
 
 UserSchema.pre('save', async function (next) {

@@ -10,8 +10,8 @@ const EventReservationSchema = new mongoose.Schema({
 });
 
 // ⚡ THE MAGIC LINE: Automatically delete this document after 10 minutes (600 seconds)
-EventReservationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 200 });
+EventReservationSchema.index({ createdAt: 1 }, { expireAfterSeconds: 900 });
 EventReservationSchema.index({ eventId: 1, userId: 1 }, { unique: true }); // Ensure a user can only have one reservation per event
-
+9
 const EventReservationModel = new mongoose.model('event_reservation_list', EventReservationSchema);
 module.exports = {EventReservationModel}

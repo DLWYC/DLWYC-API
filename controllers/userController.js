@@ -24,7 +24,7 @@ const GetUserProfileController = async (req, res) => {
                parish: user?.parish,
                occupation: user?.profession
           }
-          console.log(userProfile)
+          console.log(`User Details:${userProfile?.fullName}`)
           return res.status(200).json(userProfile);
      }
      catch (error) {

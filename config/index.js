@@ -40,7 +40,12 @@ const config = {
           auth: {
                user: process.env.SMTP_USER,
                pass: process.env.SMTP_PASS
-          }
+          } 
+     },
+     google: {
+          clientId: process.env.GOOGLE_CLIENT_ID || '',
+          clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+          callbackUrl: process.env.GOOGLE_CALLBACK_URL || '',
      }
 }
 
