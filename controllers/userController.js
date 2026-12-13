@@ -36,10 +36,16 @@ const GetUserProfileController = async (req, res) => {
 
 const GetDashboardStatsControllers = async (req, res) => {
      try {
-          const latestEvent = await EventModel.find().sort({ eventDate: -1 }).limit(3).lean();
-          const [totalEvents] = await Promise.all([
-               EventModel.countDocuments({})
-          ])
+          const startOfToday = new Date();
+          startOfToday.setHours(0, 0, 0, 0);
+
+          const [latestEvent, totalEvents] = await Promise.all([
+               EventModel.find({ eventDate: { $gte: startOfToday } })
+                    .sort({ eventDate: 1 })
+                    .limit(3)
+                    .lean(),
+               EventModel.countDocuments({ eventDate: { $gte: startOfToday } }),
+          ]);
           return res.status(200).json({ totalEvents, latestEvent });
      }
      catch (error) {
