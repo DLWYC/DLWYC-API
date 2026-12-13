@@ -341,13 +341,14 @@ const UserRefreshTokenController = async (req, res) => {
           const newAccessToken = await generateAccessToken(decoded)
 
           res.cookie('accessToken', newAccessToken, {
-               httpOnly: true,
-               secure: config.env === 'production',
-               // sameSite: 'strict',
-               maxAge: 15 * 60 * 1000
+               ...cookieOptions,
+               maxAge: 30 * 60 * 1000
           })
 
-          return res.status(200).json({ message: "Token refreshed successfully" })
+          return res.status(200).json({
+               message: "Token refreshed successfully",
+               token: newAccessToken
+          })
      }
      catch (err) {
           logger.error("Error Generating New Refresh Token")
