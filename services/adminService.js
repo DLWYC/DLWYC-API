@@ -362,6 +362,16 @@ async function getEventRegistrations({
     );
   }
 
+  rows.sort((a, b) => {
+    if (a.checkedInStatus !== b.checkedInStatus) {
+      return a.checkedInStatus ? -1 : 1;
+    }
+    const timeA = a.registerTime ? new Date(a.registerTime).getTime() : 0;
+    const timeB = b.registerTime ? new Date(b.registerTime).getTime() : 0;
+    if (timeB !== timeA) return timeB - timeA;
+    return String(a.fullName || "").localeCompare(String(b.fullName || ""));
+  });
+
   const total = rows.length;
   const start = (safePage - 1) * safeLimit;
   const paginated = rows.slice(start, start + safeLimit);
@@ -574,7 +584,7 @@ async function getAdminFamilyDetail(familyId) {
       ? await UserModel.find({
           _id: { $in: Array.from(userIds, (id) => new mongoose.Types.ObjectId(id)) },
         })
-          .select("fullName archdeaconry profilePicture uniqueID gender phoneNumber")
+          .select("fullName archdeaconry profilePicture uniqueID gender phoneNumber email parish age profession")
           .lean()
       : [];
 
@@ -592,6 +602,10 @@ async function getAdminFamilyDetail(familyId) {
         uniqueID: u.uniqueID,
         gender: u.gender,
         phoneNumber: u.phoneNumber,
+        email: u.email,
+        parish: u.parish,
+        age: u.age,
+        profession: u.profession,
       };
     })
     .filter(Boolean);
@@ -649,6 +663,109 @@ async function getAdminHostelDetail(hostelId) {
   return { room, members };
 }
 
+async function exportFamilyMembersCsv({ eventId = null, familyId = null }) {
+  const familyFilter = familyId
+    ? { _id: new mongoose.Types.ObjectId(familyId) }
+    : eventId
+      ? { eventId: new mongoose.Types.ObjectId(eventId) }
+      : {};
+
+  const families = await FamilyModel.find(familyFilter)
+    .select("_id name code leader asstLeader")
+    .sort({ code: 1 })
+    .lean();
+
+  const headers = [
+    "Family Code",
+    "Family Name",
+    "Role",
+    "Full Name",
+    "Unique ID",
+    "Gender",
+    "Age",
+    "Archdeaconry",
+    "Parish",
+    "Phone Number",
+    "Email",
+    "Profession",
+  ];
+
+  const lines = [headers.map(csvEscape).join(",")];
+  if (families.length === 0) {
+    return lines.join("\r\n");
+  }
+
+  const familyIds = families.map((f) => f._id);
+  const assignments = await FamilyAssignmentModel.find({
+    familyId: { $in: familyIds },
+  })
+    .select("familyId userId")
+    .lean();
+
+  const userIds = Array.from(
+    new Set(assignments.map((a) => String(a.userId)).filter(Boolean)),
+    (id) => new mongoose.Types.ObjectId(id),
+  );
+
+  const users =
+    userIds.length > 0
+      ? await UserModel.find({ _id: { $in: userIds } })
+          .select(
+            "fullName uniqueID gender age archdeaconry parish phoneNumber email profession",
+          )
+          .lean()
+      : [];
+
+  const userById = new Map(users.map((u) => [String(u._id), u]));
+  const assignmentsByFamily = new Map();
+  for (const a of assignments) {
+    const key = String(a.familyId);
+    if (!assignmentsByFamily.has(key)) assignmentsByFamily.set(key, []);
+    assignmentsByFamily.get(key).push(String(a.userId));
+  }
+
+  for (const fam of families) {
+    const memberIds = assignmentsByFamily.get(String(fam._id)) || [];
+    const leaderId = fam.leader ? String(fam.leader) : null;
+    const asstId = fam.asstLeader ? String(fam.asstLeader) : null;
+
+    const famMembers = memberIds
+      .map((uid) => userById.get(uid))
+      .filter(Boolean)
+      .sort((a, b) => String(a.fullName || "").localeCompare(String(b.fullName || "")));
+
+    for (const u of famMembers) {
+      const uid = String(u._id);
+      const role =
+        uid === leaderId
+          ? "Family Leader"
+          : uid === asstId
+            ? "Asst. Family Leader"
+            : "Member";
+      lines.push(
+        [
+          fam.code,
+          fam.name,
+          role,
+          u.fullName || "",
+          u.uniqueID || "",
+          u.gender || "",
+          u.age ?? "",
+          u.archdeaconry || "",
+          u.parish || "",
+          u.phoneNumber || "",
+          u.email || "",
+          u.profession || "",
+        ]
+          .map(csvEscape)
+          .join(","),
+      );
+    }
+  }
+
+  return lines.join("\r\n");
+}
+
 module.exports = {
   getAdminDashboardStats,
   getPaginatedUsers,
@@ -656,6 +773,7 @@ module.exports = {
   createAdminEvent,
   getEventRegistrations,
   exportEventRegistrationsCsv,
+  exportFamilyMembersCsv,
   getHostelsSummary,
   seedHostelsForEvent,
   getFamiliesSummary,

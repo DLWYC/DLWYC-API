@@ -265,7 +265,7 @@ const ProccessSuccessfulCharge = async (payload) => {
     } catch (e) { logger.error(`[payment] could not queue confirmation email for ${reference}: ${e.message}`); }
   }
   // Idempotent and non-throwing. Also runs for ALREADY_* so a missed allocation heals on the next webhook/verify call.
-  // outcome.family = await ensureFamilyForRegistration({ eventId, userId, source: 'payment', reference });
+  outcome.family = await ensureFamilyForRegistration({ eventId, userId, source: 'payment', reference });
   outcome.hostel = await ensureHostelForRegistration({ eventId, userId, source: 'payment', reference });
   return outcome;
 };

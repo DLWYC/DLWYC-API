@@ -479,7 +479,7 @@ async function getMyFamily({ eventId, userId }) {
     if (!user) return { status: "unallocated", code: "USER_NOT_FOUND" };
 
     try {
-      const r = await allocateCore({
+      await allocateCore({
         eventId: eId,
         userId: uId,
         archdeaconry: user.archdeaconry,
@@ -487,7 +487,7 @@ async function getMyFamily({ eventId, userId }) {
         source: "lazy",
         reference: null,
       });
-      return formatAllocationSuccess(r);
+      return getMyFamily({ eventId: eId, userId: uId });
     } catch (err) {
       return formatAllocationError(eId, uId, err);
     }
@@ -529,12 +529,17 @@ async function getMyFamily({ eventId, userId }) {
     const u = userById.get(String(m.userId));
     if (u) {
       members.push({
+        _id: String(u._id),
         fullName: u.fullName,
         archdeaconry: u.archdeaconry,
         profilePicture: u.profilePicture,
+        isMe: String(u._id) === String(uId),
       });
     }
   }
+
+  // Always show the current user first, then other family members
+  members.sort((a, b) => (a.isMe === b.isMe ? 0 : a.isMe ? -1 : 1));
 
   return {
     status: "allocated",

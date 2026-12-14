@@ -11,6 +11,7 @@ const {
   CreateAdminEventController,
   GetEventRegistrationsController,
   ExportRegistrationsCsvController,
+  ExportFamilyMembersCsvController,
   GetHostelsSummaryController,
   SeedHostelsController,
   GetFamiliesSummaryController,
@@ -49,6 +50,8 @@ router.get("/seed/families", authenticateAdmin, GetFamiliesSummaryController);
 router.post("/seed/families", authenticateAdmin, SeedFamiliesController);
 
 router.get("/families", authenticateAdmin, GetAdminFamiliesController);
+router.get("/families/export", authenticateAdmin, ExportFamilyMembersCsvController);
+router.get("/families/:familyId/export", authenticateAdmin, ExportFamilyMembersCsvController);
 router.get("/families/:familyId", authenticateAdmin, GetAdminFamilyDetailController);
 router.get("/hostels/:hostelId", authenticateAdmin, GetAdminHostelDetailController);
 

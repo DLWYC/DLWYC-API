@@ -70,8 +70,8 @@ const FetchEventUserHasRegisteredFor = async (req, res) => {
 };
 
 const FreeEventRegistrationController = async (req, res) => {
-  const uniqueID = req.user.uniqueId;
-  const { eventId } = req.body;
+  const uniqueID = req.user?.uniqueId;
+  const { eventId } = req.body || {};
 
   if (!uniqueID || !eventId) {
     logger.error(`Missing credential or required parameters`);
@@ -82,6 +82,8 @@ const FreeEventRegistrationController = async (req, res) => {
 
   const session = await mongoose.startSession();
   session.startTransaction();
+  let committedUserId = null;
+  let committedCode = null;
 
   try {
     const user = await UserModel.findOne({ uniqueID })
@@ -183,16 +185,8 @@ const FreeEventRegistrationController = async (req, res) => {
     // await Promise.all(writeOptions);
 
     await session.commitTransaction();
-    await ensureHostelForRegistration({
-      eventId,
-      userId: user._id,
-      source: "free",
-      reference: userRegistrationCode,
-    });
-    logger.info("sdfsdfdsfdsf");
-    return res.status(200).json({
-      message: "Event Registration Successful",
-    });
+    committedUserId = user._id;
+    committedCode = userRegistrationCode;
   } catch (error) {
     await session.abortTransaction();
     if (error.code === 11000) {
@@ -214,13 +208,23 @@ const FreeEventRegistrationController = async (req, res) => {
   } finally {
     await session.endSession();
   }
+
+  await ensureHostelForRegistration({
+    eventId,
+    userId: committedUserId,
+    source: "free",
+    reference: committedCode,
+  });
+  return res.status(200).json({
+    message: "Event Registration Successful",
+  });
 };
 
 const eventCodeVerificationController = async (req, res) => {
-  const uniqueID = req.user.uniqueId;
-  const { eventId, code } = req.body;
+  const uniqueID = req.user?.uniqueId;
+  const { eventId, code } = req.body || {};
 
-  if (!eventId || !code) {
+  if (!uniqueID || !eventId || !code) {
     logger.error(
       `Missing Credentials or required Parameters :: Code Verification`,
     );
@@ -230,12 +234,21 @@ const eventCodeVerificationController = async (req, res) => {
   }
   const session = await mongoose.startSession();
   session.startTransaction();
+  let committedUserId = null;
 
   try {
     const user = await UserModel.findOne({ uniqueID })
       .select("_id")
       .session(session)
       .lean();
+
+    if (!user) {
+      await session.abortTransaction();
+      return res.status(404).json({
+        error: "User profile context not found",
+        type: "Code Verification",
+      });
+    }
 
     const [eventExists, alreadyHasTicket] = await Promise.all([
       EventModel.findById(eventId).select("_id").session(session).lean(),
@@ -246,14 +259,6 @@ const eventCodeVerificationController = async (req, res) => {
         .session(session)
         .lean(),
     ]);
-
-    if (!user) {
-      await session.abortTransaction();
-      return res.status(404).json({
-        error: "User profile context not found",
-        type: "Code Verification",
-      });
-    }
 
     if (!eventExists) {
       await session.abortTransaction();
@@ -321,20 +326,10 @@ const eventCodeVerificationController = async (req, res) => {
     ]);
 
     await session.commitTransaction();
-    await ensureHostelForRegistration({
-      eventId,
-      userId: user._id,
-      source: "code",
-      reference: code,
-    });
+    committedUserId = user._id;
     logger.info(
       `Code ${code} successfully verified and claimed by User ${user._id} for Event ${eventId}`,
     );
-
-    return res.status(200).json({
-      message: "Code verification successful! Your ticket is secured.",
-      type: "Code Verification",
-    });
   } catch (error) {
     await session.abortTransaction();
     logger.error(`Error Verifying Code:  ${error}`);
@@ -344,6 +339,18 @@ const eventCodeVerificationController = async (req, res) => {
   } finally {
     await session.endSession();
   }
+
+  await ensureHostelForRegistration({
+    eventId,
+    userId: committedUserId,
+    source: "code",
+    reference: code,
+  });
+
+  return res.status(200).json({
+    message: "Code verification successful! Your ticket is secured.",
+    type: "Code Verification",
+  });
 };
 
 module.exports = {

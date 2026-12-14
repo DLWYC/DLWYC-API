@@ -10,6 +10,7 @@ const {
   createAdminEvent,
   getEventRegistrations,
   exportEventRegistrationsCsv,
+  exportFamilyMembersCsv,
   getHostelsSummary,
   seedHostelsForEvent,
   getFamiliesSummary,
@@ -214,6 +215,37 @@ const ExportRegistrationsCsvController = async (req, res) => {
   }
 };
 
+const ExportFamilyMembersCsvController = async (req, res) => {
+  const { familyId } = req.params;
+  const eventId = req.query?.eventId || process.env.CAMP_EVENT_ID;
+
+  if (familyId && !mongoose.isValidObjectId(familyId)) {
+    return res.status(400).json({ message: "Invalid family ID" });
+  }
+  if (!familyId && eventId && !mongoose.isValidObjectId(eventId)) {
+    return res.status(400).json({ message: "Invalid event ID" });
+  }
+
+  try {
+    const csv = await exportFamilyMembersCsv({
+      familyId: familyId || null,
+      eventId: familyId ? null : eventId || null,
+    });
+    const filename = familyId
+      ? `family-${familyId}-members.csv`
+      : `camp-families-members.csv`;
+
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    return res.status(200).send(csv);
+  } catch (error) {
+    logger.error(`[Admin Family CSV Export Error] ${error.message}`);
+    return res
+      .status(500)
+      .json({ message: "Failed to export family members" });
+  }
+};
+
 const GetHostelsSummaryController = async (req, res) => {
   const eventId = req.query?.eventId || process.env.CAMP_EVENT_ID;
   if (!mongoose.isValidObjectId(eventId)) {
@@ -341,6 +373,7 @@ module.exports = {
   CreateAdminEventController,
   GetEventRegistrationsController,
   ExportRegistrationsCsvController,
+  ExportFamilyMembersCsvController,
   GetHostelsSummaryController,
   SeedHostelsController,
   GetFamiliesSummaryController,
