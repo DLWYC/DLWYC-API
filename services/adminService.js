@@ -665,6 +665,210 @@ async function getAdminHostelDetail(hostelId) {
   return { room, members };
 }
 
+async function lookupUserByUniqueId({ uniqueID, eventId }) {
+  const cleanId = String(uniqueID || "").trim();
+  if (!cleanId) {
+    return { status: 400, message: "Unique ID is required" };
+  }
+
+  const user = await UserModel.findOne({
+    uniqueID: new RegExp(`^${escapeRegex(cleanId)}$`, "i"),
+  })
+    .select(
+      "fullName uniqueID gender archdeaconry parish phoneNumber email profilePicture",
+    )
+    .lean();
+
+  if (!user) {
+    return {
+      status: 404,
+      message: `No user found with Unique ID "${cleanId}"`,
+    };
+  }
+
+  let currentRoom = null;
+  if (eventId && mongoose.isValidObjectId(eventId)) {
+    const assignment = await HostelAssignmentModel.findOne({
+      eventId: new mongoose.Types.ObjectId(eventId),
+      userId: user._id,
+    })
+      .select("hostelId bedNumber")
+      .lean();
+    if (assignment) {
+      const room = await HostelModel.findById(assignment.hostelId)
+        .select("hostelName roomName status")
+        .lean();
+      if (room) {
+        currentRoom = {
+          _id: String(room._id),
+          hostelName: room.hostelName,
+          roomName: room.roomName,
+          status: room.status,
+          bedNumber: assignment.bedNumber,
+        };
+      }
+    }
+  }
+
+  return {
+    status: 200,
+    data: {
+      _id: String(user._id),
+      fullName: user.fullName,
+      uniqueID: user.uniqueID,
+      gender: user.gender,
+      archdeaconry: user.archdeaconry || null,
+      parish: user.parish || null,
+      phoneNumber: user.phoneNumber || null,
+      email: user.email || null,
+      profilePicture: user.profilePicture || null,
+      currentRoom,
+    },
+  };
+}
+
+async function addUserToHostelRoom({ hostelId, uniqueID }) {
+  const hId = new mongoose.Types.ObjectId(hostelId);
+  const cleanId = String(uniqueID || "").trim();
+  if (!cleanId) {
+    return { status: 400, message: "Attendee Unique ID is required" };
+  }
+
+  const [room, user] = await Promise.all([
+    HostelModel.findById(hId).lean(),
+    UserModel.findOne({
+      uniqueID: new RegExp(`^${escapeRegex(cleanId)}$`, "i"),
+    })
+      .select("fullName uniqueID gender archdeaconry profilePicture phoneNumber")
+      .lean(),
+  ]);
+
+  if (!room) {
+    return { status: 404, message: "Hostel room not found" };
+  }
+  if (!user) {
+    return {
+      status: 404,
+      message: `No attendee found with Unique ID "${cleanId}"`,
+    };
+  }
+
+  const existingAssignment = await HostelAssignmentModel.findOne({
+    eventId: room.eventId,
+    userId: user._id,
+  }).lean();
+
+  if (existingAssignment) {
+    if (String(existingAssignment.hostelId) === String(hId)) {
+      return {
+        status: 400,
+        message: `${user.fullName} is already assigned to ${room.roomName}`,
+      };
+    }
+    const otherRoom = await HostelModel.findById(existingAssignment.hostelId)
+      .select("roomName hostelName")
+      .lean();
+    return {
+      status: 400,
+      message: `${user.fullName} is already assigned to ${otherRoom ? `${otherRoom.roomName} (${otherRoom.hostelName})` : "another room"}. Remove them first before reassigning.`,
+    };
+  }
+
+  const currentCount = await HostelAssignmentModel.countDocuments({
+    hostelId: hId,
+  });
+
+  if (room.status !== "RESERVED" && currentCount >= room.capacity) {
+    return {
+      status: 400,
+      message: `${room.roomName} is already at full capacity (${currentCount}/${room.capacity})`,
+    };
+  }
+
+  const existingBeds = await HostelAssignmentModel.find({ hostelId: hId })
+    .select("bedNumber")
+    .lean();
+  const takenBeds = new Set(
+    existingBeds.map((b) => b.bedNumber).filter((n) => typeof n === "number"),
+  );
+  let bedNumber = 1;
+  while (takenBeds.has(bedNumber)) {
+    bedNumber += 1;
+  }
+
+  await HostelAssignmentModel.create({
+    eventId: room.eventId,
+    userId: user._id,
+    hostelId: hId,
+    gender: user.gender || room.gender,
+    bedNumber,
+    source: "admin",
+  });
+
+  const nextCount = currentCount + 1;
+  const updateFields = { occupiedCount: nextCount };
+  if (room.status === "RESERVED") {
+    if (nextCount > room.capacity) {
+      updateFields.capacity = nextCount;
+    }
+  } else if (nextCount >= room.capacity) {
+    updateFields.status = "FULL";
+  } else {
+    updateFields.status = "AVAILABLE";
+  }
+
+  await HostelModel.findByIdAndUpdate(hId, { $set: updateFields });
+
+  return {
+    status: 201,
+    message: `${user.fullName} added to ${room.roomName} (Bed ${bedNumber})`,
+    data: {
+      _id: String(user._id),
+      fullName: user.fullName,
+      uniqueID: user.uniqueID,
+      bedNumber,
+    },
+  };
+}
+
+async function removeUserFromHostelRoom({ hostelId, userId }) {
+  const hId = new mongoose.Types.ObjectId(hostelId);
+  const uId = new mongoose.Types.ObjectId(userId);
+
+  const [room, removed] = await Promise.all([
+    HostelModel.findById(hId).lean(),
+    HostelAssignmentModel.findOneAndDelete({
+      hostelId: hId,
+      userId: uId,
+    }).lean(),
+  ]);
+
+  if (!room) {
+    return { status: 404, message: "Hostel room not found" };
+  }
+  if (!removed) {
+    return {
+      status: 404,
+      message: "User is not assigned to this room",
+    };
+  }
+
+  const nextCount = await HostelAssignmentModel.countDocuments({
+    hostelId: hId,
+  });
+  const updateFields = { occupiedCount: nextCount };
+  if (room.status === "FULL" && nextCount < room.capacity) {
+    updateFields.status = "AVAILABLE";
+  }
+
+  await HostelModel.findByIdAndUpdate(hId, { $set: updateFields });
+
+  return {
+    status: 200,
+    message: "User removed from room successfully",
+  };
+}
+
 async function exportFamilyMembersCsv({ eventId = null, familyId = null }) {
   const familyFilter = familyId
     ? { _id: new mongoose.Types.ObjectId(familyId) }
@@ -1083,4 +1287,7 @@ module.exports = {
   getAdminFamilies,
   getAdminFamilyDetail,
   getAdminHostelDetail,
+  lookupUserByUniqueId,
+  addUserToHostelRoom,
+  removeUserFromHostelRoom,
 };

@@ -21,6 +21,9 @@ const {
   getAdminFamilies,
   getAdminFamilyDetail,
   getAdminHostelDetail,
+  lookupUserByUniqueId,
+  addUserToHostelRoom,
+  removeUserFromHostelRoom,
 } = require("../services/adminService");
 const {
   RegistrationUnitMemberModel,
@@ -604,6 +607,61 @@ const UpdateDefaulterStatusController = async (req, res) => {
   }
 };
 
+const LookupUserByUniqueIdController = async (req, res) => {
+  try {
+    const { uniqueID } = req.params;
+    const { eventId } = req.query;
+    const result = await lookupUserByUniqueId({ uniqueID, eventId });
+    if (result.status !== 200) {
+      return res.status(result.status).json({ message: result.message });
+    }
+    return res.status(200).json({ data: result.data });
+  } catch (error) {
+    logger.error(`[Admin Lookup User Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to lookup user" });
+  }
+};
+
+const AddUserToHostelRoomController = async (req, res) => {
+  const { hostelId } = req.params;
+  if (!mongoose.isValidObjectId(hostelId)) {
+    return res.status(400).json({ message: "Invalid hostel ID" });
+  }
+
+  try {
+    const { uniqueID } = req.body || {};
+    const result = await addUserToHostelRoom({ hostelId, uniqueID });
+    if (result.status !== 201) {
+      return res.status(result.status).json({ message: result.message });
+    }
+    return res.status(201).json({
+      message: result.message,
+      data: result.data,
+    });
+  } catch (error) {
+    logger.error(`[Admin Add To Room Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to add user to room" });
+  }
+};
+
+const RemoveUserFromHostelRoomController = async (req, res) => {
+  const { hostelId, userId } = req.params;
+  if (!mongoose.isValidObjectId(hostelId) || !mongoose.isValidObjectId(userId)) {
+    return res.status(400).json({ message: "Invalid hostel or user ID" });
+  }
+
+  try {
+    const result = await removeUserFromHostelRoom({ hostelId, userId });
+    if (result.status !== 200) {
+      return res.status(result.status).json({ message: result.message });
+    }
+    return res.status(200).json({ message: result.message });
+  } catch (error) {
+    logger.error(`[Admin Remove From Room Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to remove user from room" });
+  }
+};
+
 module.exports = {
   AdminLoginController,
   AdminLogoutController,
@@ -625,6 +683,9 @@ module.exports = {
   GetAdminFamiliesController,
   GetAdminFamilyDetailController,
   GetAdminHostelDetailController,
+  LookupUserByUniqueIdController,
+  AddUserToHostelRoomController,
+  RemoveUserFromHostelRoomController,
   GetAdminRegistrationUnitOverviewController,
   CreateRegistrationUnitMemberController,
   RevealRegistrationUnitPasswordController,

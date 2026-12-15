@@ -19,7 +19,7 @@ const { ensureHostelForRegistration } = require('./hostelAllocator');
 
 const PAYSTACK = 'https://api.paystack.co';
 const paystackHeaders = () => ({ Authorization: `Bearer ${config.paystack.secret_key}`, 'Content-Type': 'application/json' });
-const MAX_PEOPLE_PER_PAYMENT = Number(process.env.MAX_PEOPLE_PER_PAYMENT || 20);
+const MAX_PEOPLE_PER_PAYMENT = Number(process.env.MAX_PEOPLE_PER_PAYMENT || 50);
 // Off by default: an automatic refund is money leaving the account. Turn on only after testing against Paystack.
 const AUTO_REFUND = process.env.AUTO_REFUND_ON_FAILURE === 'true';
 

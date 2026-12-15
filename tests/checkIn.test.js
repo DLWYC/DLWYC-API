@@ -26,7 +26,11 @@ const {
   getEventCheckInRoster,
   checkInAttendee,
   syncOfflineCheckIns,
+  addUserToHostelRoom,
+  removeUserFromHostelRoom,
 } = require("../services/adminService");
+const { HostelModel } = require("../models/hostel");
+const { HostelAssignmentModel } = require("../models/hostelAssignment");
 const {
   VIEW_PASSWORD_PIN,
   createRegistrationUnitMember,
@@ -459,4 +463,87 @@ test("6. performOfficerCheckIn logs officer+method and flags duplicate attempts 
   assert.equal(createdDefaulters[0].method, "Ticket ID");
   assert.match(createdDefaulters[0].possibleOutcome, /shared QR Code/i);
 });
+
+test("7. Admin can add user by UniqueID to any room (including RESERVED) and remove user from room", async (t) => {
+  const eventId = new mongoose.Types.ObjectId();
+  const hostelId = new mongoose.Types.ObjectId();
+  const userId = new mongoose.Types.ObjectId();
+
+  let assigned = null;
+  let roomUpdate = null;
+
+  const origHostelFindById = HostelModel.findById;
+  const origHostelUpdate = HostelModel.findByIdAndUpdate;
+  const origUserFindOne = UserModel.findOne;
+  const origAssignFindOne = HostelAssignmentModel.findOne;
+  const origAssignFind = HostelAssignmentModel.find;
+  const origAssignCount = HostelAssignmentModel.countDocuments;
+  const origAssignCreate = HostelAssignmentModel.create;
+  const origAssignDelete = HostelAssignmentModel.findOneAndDelete;
+
+  t.after(() => {
+    HostelModel.findById = origHostelFindById;
+    HostelModel.findByIdAndUpdate = origHostelUpdate;
+    UserModel.findOne = origUserFindOne;
+    HostelAssignmentModel.findOne = origAssignFindOne;
+    HostelAssignmentModel.find = origAssignFind;
+    HostelAssignmentModel.countDocuments = origAssignCount;
+    HostelAssignmentModel.create = origAssignCreate;
+    HostelAssignmentModel.findOneAndDelete = origAssignDelete;
+  });
+
+  HostelModel.findById = () =>
+    chainableLean({
+      _id: hostelId,
+      eventId,
+      roomName: "VIP Reserved 1",
+      hostelName: "Main Hostel",
+      gender: "Male",
+      capacity: 0,
+      occupiedCount: 0,
+      status: "RESERVED",
+    });
+
+  UserModel.findOne = () =>
+    chainableLean({
+      _id: userId,
+      fullName: "Timilehin Emmanuel",
+      uniqueID: "DLW-001",
+      gender: "Male",
+    });
+
+  HostelAssignmentModel.findOne = () => chainableLean(assigned);
+  HostelAssignmentModel.find = () => chainableLean([]);
+  HostelAssignmentModel.countDocuments = async () => (assigned ? 1 : 0);
+  HostelAssignmentModel.create = async (doc) => {
+    assigned = doc;
+    return doc;
+  };
+  HostelAssignmentModel.findOneAndDelete = () => {
+    const prev = assigned;
+    assigned = null;
+    return chainableLean(prev);
+  };
+  HostelModel.findByIdAndUpdate = async (_id, update) => {
+    roomUpdate = update.$set;
+    return {};
+  };
+
+  const addRes = await addUserToHostelRoom({
+    hostelId: String(hostelId),
+    uniqueID: "dlw-001",
+  });
+  assert.equal(addRes.status, 201);
+  assert.equal(addRes.data.bedNumber, 1);
+  assert.equal(roomUpdate.occupiedCount, 1);
+  assert.equal(roomUpdate.capacity, 1);
+
+  const removeRes = await removeUserFromHostelRoom({
+    hostelId: String(hostelId),
+    userId: String(userId),
+  });
+  assert.equal(removeRes.status, 200);
+  assert.equal(roomUpdate.occupiedCount, 0);
+});
+
 

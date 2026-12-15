@@ -22,6 +22,9 @@ const {
   GetAdminFamiliesController,
   GetAdminFamilyDetailController,
   GetAdminHostelDetailController,
+  LookupUserByUniqueIdController,
+  AddUserToHostelRoomController,
+  RemoveUserFromHostelRoomController,
   GetAdminRegistrationUnitOverviewController,
   CreateRegistrationUnitMemberController,
   RevealRegistrationUnitPasswordController,
@@ -79,6 +82,21 @@ router.get("/families/export", authenticateAdmin, ExportFamilyMembersCsvControll
 router.get("/families/:familyId/export", authenticateAdmin, ExportFamilyMembersCsvController);
 router.get("/families/:familyId", authenticateAdmin, GetAdminFamilyDetailController);
 router.get("/hostels/:hostelId", authenticateAdmin, GetAdminHostelDetailController);
+router.get(
+  "/users/by-unique-id/:uniqueID",
+  authenticateAdmin,
+  LookupUserByUniqueIdController,
+);
+router.post(
+  "/hostels/:hostelId/members",
+  authenticateAdmin,
+  AddUserToHostelRoomController,
+);
+router.delete(
+  "/hostels/:hostelId/members/:userId",
+  authenticateAdmin,
+  RemoveUserFromHostelRoomController,
+);
 
 // Registration Unit Management & Real-Time Activity
 router.get(
