@@ -10,6 +10,9 @@ const {
   GetAdminEventsController,
   CreateAdminEventController,
   GetEventRegistrationsController,
+  GetEventCheckInRosterController,
+  CheckInAttendeeController,
+  SyncOfflineCheckInsController,
   ExportRegistrationsCsvController,
   ExportFamilyMembersCsvController,
   GetHostelsSummaryController,
@@ -19,6 +22,13 @@ const {
   GetAdminFamiliesController,
   GetAdminFamilyDetailController,
   GetAdminHostelDetailController,
+  GetAdminRegistrationUnitOverviewController,
+  CreateRegistrationUnitMemberController,
+  RevealRegistrationUnitPasswordController,
+  ToggleRegistrationUnitMemberStatusController,
+  GetLiveCheckInActivityController,
+  GetDefaultersController,
+  UpdateDefaulterStatusController,
 } = require("../../controllers/adminController");
 
 // Public admin auth routes
@@ -39,6 +49,21 @@ router.get(
   GetEventRegistrationsController,
 );
 router.get(
+  "/events/:eventId/check-in/roster",
+  authenticateAdmin,
+  GetEventCheckInRosterController,
+);
+router.post(
+  "/events/:eventId/check-in",
+  authenticateAdmin,
+  CheckInAttendeeController,
+);
+router.post(
+  "/events/:eventId/check-in/sync",
+  authenticateAdmin,
+  SyncOfflineCheckInsController,
+);
+router.get(
   "/events/:eventId/export",
   authenticateAdmin,
   ExportRegistrationsCsvController,
@@ -54,5 +79,40 @@ router.get("/families/export", authenticateAdmin, ExportFamilyMembersCsvControll
 router.get("/families/:familyId/export", authenticateAdmin, ExportFamilyMembersCsvController);
 router.get("/families/:familyId", authenticateAdmin, GetAdminFamilyDetailController);
 router.get("/hostels/:hostelId", authenticateAdmin, GetAdminHostelDetailController);
+
+// Registration Unit Management & Real-Time Activity
+router.get(
+  "/registration-unit/members",
+  authenticateAdmin,
+  GetAdminRegistrationUnitOverviewController,
+);
+router.post(
+  "/registration-unit/members",
+  authenticateAdmin,
+  CreateRegistrationUnitMemberController,
+);
+router.post(
+  "/registration-unit/members/:memberId/reveal-password",
+  authenticateAdmin,
+  RevealRegistrationUnitPasswordController,
+);
+router.patch(
+  "/registration-unit/members/:memberId/status",
+  authenticateAdmin,
+  ToggleRegistrationUnitMemberStatusController,
+);
+router.get(
+  "/registration-unit/activity",
+  authenticateAdmin,
+  GetLiveCheckInActivityController,
+);
+
+// Defaulters / Duplicate Check-In Flags
+router.get("/defaulters", authenticateAdmin, GetDefaultersController);
+router.patch(
+  "/defaulters/:defaulterId",
+  authenticateAdmin,
+  UpdateDefaulterStatusController,
+);
 
 module.exports = router;

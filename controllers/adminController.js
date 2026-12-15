@@ -9,6 +9,9 @@ const {
   getAdminEvents,
   createAdminEvent,
   getEventRegistrations,
+  getEventCheckInRoster,
+  checkInAttendee,
+  syncOfflineCheckIns,
   exportEventRegistrationsCsv,
   exportFamilyMembersCsv,
   getHostelsSummary,
@@ -19,6 +22,17 @@ const {
   getAdminFamilyDetail,
   getAdminHostelDetail,
 } = require("../services/adminService");
+const {
+  RegistrationUnitMemberModel,
+} = require("../models/registrationUnitMember");
+const {
+  createRegistrationUnitMember,
+  revealRegistrationUnitPassword,
+  getAdminRegistrationUnitOverview,
+  getLiveCheckInActivity,
+  getDefaultersList,
+  updateDefaulterStatus,
+} = require("../services/registrationUnitService");
 
 const adminCookieOptions = {
   httpOnly: true,
@@ -363,6 +377,233 @@ const GetAdminHostelDetailController = async (req, res) => {
   }
 };
 
+const GetEventCheckInRosterController = async (req, res) => {
+  const { eventId } = req.params;
+  if (!mongoose.isValidObjectId(eventId)) {
+    return res.status(400).json({ message: "Invalid event ID" });
+  }
+
+  try {
+    const data = await getEventCheckInRoster(eventId);
+    if (!data) {
+      return res.status(404).json({ message: "Event not found" });
+    }
+    return res.status(200).json({ data });
+  } catch (error) {
+    logger.error(`[Admin Check-In Roster Error] ${error.message}`);
+    return res
+      .status(500)
+      .json({ message: "Failed to fetch event check-in roster" });
+  }
+};
+
+const CheckInAttendeeController = async (req, res) => {
+  const { eventId } = req.params;
+  if (!mongoose.isValidObjectId(eventId)) {
+    return res.status(400).json({ message: "Invalid event ID" });
+  }
+
+  const { userId, ticketId, qrEventId, fullName, checkedInTime } =
+    req.body || {};
+
+  if (!userId && !ticketId && !qrEventId && !fullName) {
+    return res.status(400).json({
+      message: "Provide a ticketId, qrEventId, fullName, or userId to check in",
+    });
+  }
+
+  try {
+    const result = await checkInAttendee({
+      eventId,
+      userId,
+      ticketId,
+      qrEventId,
+      fullName,
+      checkedInTime,
+    });
+
+    if (result.status !== 200) {
+      return res.status(result.status).json({
+        code: result.code,
+        message: result.message,
+      });
+    }
+
+    return res.status(200).json({
+      message: result.alreadyCheckedIn
+        ? `${result.attendee.fullName} is already checked in`
+        : `${result.attendee.fullName} checked in successfully`,
+      alreadyCheckedIn: result.alreadyCheckedIn,
+      data: {
+        event: result.event,
+        attendee: result.attendee,
+      },
+    });
+  } catch (error) {
+    logger.error(`[Admin Check-In Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to check in attendee" });
+  }
+};
+
+const SyncOfflineCheckInsController = async (req, res) => {
+  const { eventId } = req.params;
+  if (!mongoose.isValidObjectId(eventId)) {
+    return res.status(400).json({ message: "Invalid event ID" });
+  }
+
+  const records = Array.isArray(req.body?.records) ? req.body.records : [];
+  if (records.length === 0) {
+    return res.status(200).json({
+      message: "Nothing to sync",
+      data: { processed: 0, checkedIn: 0, alreadyCheckedIn: 0, failed: 0, results: [] },
+    });
+  }
+
+  try {
+    const data = await syncOfflineCheckIns({ eventId, records });
+    return res.status(200).json({
+      message: `Synced ${data.processed} check-in record(s)`,
+      data,
+    });
+  } catch (error) {
+    logger.error(`[Admin Check-In Sync Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to sync check-ins" });
+  }
+};
+
+const GetAdminRegistrationUnitOverviewController = async (req, res) => {
+  try {
+    const data = await getAdminRegistrationUnitOverview();
+    return res.status(200).json({ data });
+  } catch (error) {
+    logger.error(`[Admin Reg Unit Overview Error] ${error.message}`);
+    return res
+      .status(500)
+      .json({ message: "Failed to load registration unit members" });
+  }
+};
+
+const CreateRegistrationUnitMemberController = async (req, res) => {
+  try {
+    const { fullName, uniqueID, phoneNumber } = req.body || {};
+    const result = await createRegistrationUnitMember({
+      fullName,
+      uniqueID,
+      phoneNumber,
+      createdBy: req.admin?.email || "admin",
+    });
+    return res.status(201).json({
+      message: "Registration unit member created successfully",
+      data: result,
+    });
+  } catch (error) {
+    logger.error(`[Admin Create Reg Unit Member Error] ${error.message}`);
+    return res
+      .status(400)
+      .json({ message: error.message || "Failed to create member" });
+  }
+};
+
+const RevealRegistrationUnitPasswordController = async (req, res) => {
+  const { memberId } = req.params;
+  if (!mongoose.isValidObjectId(memberId)) {
+    return res.status(400).json({ message: "Invalid member ID" });
+  }
+
+  try {
+    const { pin } = req.body || {};
+    const result = await revealRegistrationUnitPassword({ memberId, pin });
+    if (result.status !== 200) {
+      return res.status(result.status).json({ message: result.message });
+    }
+    return res.status(200).json({ data: result.data });
+  } catch (error) {
+    logger.error(`[Admin Reveal Password Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to reveal password" });
+  }
+};
+
+const ToggleRegistrationUnitMemberStatusController = async (req, res) => {
+  const { memberId } = req.params;
+  if (!mongoose.isValidObjectId(memberId)) {
+    return res.status(400).json({ message: "Invalid member ID" });
+  }
+
+  try {
+    const isActive = Boolean(req.body?.isActive);
+    const updated = await RegistrationUnitMemberModel.findByIdAndUpdate(
+      memberId,
+      { $set: { isActive } },
+      { new: true },
+    ).lean();
+    if (!updated) {
+      return res.status(404).json({ message: "Member not found" });
+    }
+    return res.status(200).json({
+      message: isActive ? "Account activated" : "Account deactivated",
+      data: updated,
+    });
+  } catch (error) {
+    logger.error(`[Admin Toggle Reg Unit Status Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to update status" });
+  }
+};
+
+const GetLiveCheckInActivityController = async (req, res) => {
+  try {
+    const { eventId, officerId, method, limit } = req.query;
+    const data = await getLiveCheckInActivity({
+      eventId,
+      officerId,
+      method,
+      limit,
+    });
+    return res.status(200).json({ data });
+  } catch (error) {
+    logger.error(`[Admin Live Check-In Activity Error] ${error.message}`);
+    return res
+      .status(500)
+      .json({ message: "Failed to load check-in activity" });
+  }
+};
+
+const GetDefaultersController = async (req, res) => {
+  try {
+    const { status, eventId } = req.query;
+    const data = await getDefaultersList({ status, eventId });
+    return res.status(200).json({ data });
+  } catch (error) {
+    logger.error(`[Admin Defaulters Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to load defaulters" });
+  }
+};
+
+const UpdateDefaulterStatusController = async (req, res) => {
+  const { defaulterId } = req.params;
+  if (!mongoose.isValidObjectId(defaulterId)) {
+    return res.status(400).json({ message: "Invalid defaulter ID" });
+  }
+
+  try {
+    const { status, adminNote } = req.body || {};
+    const result = await updateDefaulterStatus({
+      defaulterId,
+      status,
+      adminNote,
+    });
+    if (result.status !== 200) {
+      return res.status(result.status).json({ message: result.message });
+    }
+    return res.status(200).json({
+      message: "Defaulter status updated",
+      data: result.data,
+    });
+  } catch (error) {
+    logger.error(`[Admin Update Defaulter Error] ${error.message}`);
+    return res.status(500).json({ message: "Failed to update defaulter" });
+  }
+};
+
 module.exports = {
   AdminLoginController,
   AdminLogoutController,
@@ -372,6 +613,9 @@ module.exports = {
   GetAdminEventsController,
   CreateAdminEventController,
   GetEventRegistrationsController,
+  GetEventCheckInRosterController,
+  CheckInAttendeeController,
+  SyncOfflineCheckInsController,
   ExportRegistrationsCsvController,
   ExportFamilyMembersCsvController,
   GetHostelsSummaryController,
@@ -381,4 +625,11 @@ module.exports = {
   GetAdminFamiliesController,
   GetAdminFamilyDetailController,
   GetAdminHostelDetailController,
+  GetAdminRegistrationUnitOverviewController,
+  CreateRegistrationUnitMemberController,
+  RevealRegistrationUnitPasswordController,
+  ToggleRegistrationUnitMemberStatusController,
+  GetLiveCheckInActivityController,
+  GetDefaultersController,
+  UpdateDefaulterStatusController,
 };

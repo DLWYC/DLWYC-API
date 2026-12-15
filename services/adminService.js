@@ -344,8 +344,10 @@ async function getEventRegistrations({
         gender: user.gender,
         family: familyByUser.get(String(user._id)) || null,
         registrationCode: entry?.registrationCode || null,
+        reference: entry?.reference || null,
         modeOfPayment: entry?.modeOfPayment || null,
         checkedInStatus: Boolean(entry?.checkedInStatus),
+        checkedInTime: entry?.checkedInTime || null,
         registerTime: entry?.registerTime || null,
       };
     })
@@ -766,12 +768,312 @@ async function exportFamilyMembersCsv({ eventId = null, familyId = null }) {
   return lines.join("\r\n");
 }
 
+function normalizeText(value) {
+  return String(value || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+async function getEventCheckInRoster(eventId) {
+  const eId = new mongoose.Types.ObjectId(eventId);
+
+  const [event, registrationDocs] = await Promise.all([
+    EventModel.findById(eId).lean(),
+    UserEventRegistrationModel.find({
+      events: { $elemMatch: { eventId: eId, registrationStatus: true } },
+    })
+      .select("user events")
+      .lean(),
+  ]);
+
+  if (!event) return null;
+
+  const userIds = registrationDocs.map((d) => d.user).filter(Boolean);
+  const [users, families] =
+    userIds.length > 0
+      ? await Promise.all([
+          UserModel.find({ _id: { $in: userIds } })
+            .select(
+              "fullName uniqueID profilePicture archdeaconry email phoneNumber gender",
+            )
+            .lean(),
+          FamilyAssignmentModel.find({ eventId: eId, userId: { $in: userIds } })
+            .select("userId familyName")
+            .lean(),
+        ])
+      : [[], []];
+
+  const userById = new Map(users.map((u) => [String(u._id), u]));
+  const familyByUser = new Map(
+    families.map((f) => [String(f.userId), f.familyName]),
+  );
+
+  const attendees = registrationDocs
+    .map((doc) => {
+      const user = userById.get(String(doc.user));
+      if (!user) return null;
+      const entry = (doc.events || []).find(
+        (ev) => String(ev.eventId) === String(eId) && ev.registrationStatus,
+      );
+      if (!entry) return null;
+      const ticketId = entry.reference || entry.registrationCode || null;
+      return {
+        _id: String(user._id),
+        registrationSubId: entry._id ? String(entry._id) : null,
+        fullName: user.fullName,
+        uniqueID: user.uniqueID,
+        registrationCode: entry.registrationCode || null,
+        reference: entry.reference || null,
+        ticketId,
+        family: familyByUser.get(String(user._id)) || null,
+        archdeaconry: user.archdeaconry || null,
+        phoneNumber: user.phoneNumber || null,
+        gender: user.gender || null,
+        profilePicture: user.profilePicture || null,
+        checkedInStatus: Boolean(entry.checkedInStatus),
+        checkedInTime: entry.checkedInTime || null,
+      };
+    })
+    .filter(Boolean);
+
+  return {
+    event: {
+      _id: String(event._id),
+      eventTitle: event.eventTitle,
+      eventDate: event.eventDate,
+      eventLocation: event.eventLocation,
+      eventTime: event.eventTime,
+    },
+    syncedAt: new Date().toISOString(),
+    attendees,
+  };
+}
+
+async function checkInAttendee({
+  eventId,
+  userId,
+  ticketId,
+  qrEventId,
+  fullName,
+  checkedInTime,
+}) {
+  const eId = new mongoose.Types.ObjectId(eventId);
+  const event = await EventModel.findById(eId).lean();
+  if (!event) {
+    return { status: 404, code: "EVENT_NOT_FOUND", message: "Event not found" };
+  }
+
+  const registrationDocs = await UserEventRegistrationModel.find({
+    events: { $elemMatch: { eventId: eId, registrationStatus: true } },
+  })
+    .select("user events")
+    .lean();
+
+  const userIds = registrationDocs.map((d) => d.user).filter(Boolean);
+  const users =
+    userIds.length > 0
+      ? await UserModel.find({ _id: { $in: userIds } })
+          .select(
+            "fullName uniqueID profilePicture archdeaconry phoneNumber gender",
+          )
+          .lean()
+      : [];
+
+  const userById = new Map(users.map((u) => [String(u._id), u]));
+
+  let matchedDoc = null;
+  let matchedEntry = null;
+  let matchedUser = null;
+
+  if (userId) {
+    matchedDoc = registrationDocs.find((d) => String(d.user) === String(userId));
+    if (matchedDoc) {
+      matchedEntry = (matchedDoc.events || []).find(
+        (ev) => String(ev.eventId) === String(eId) && ev.registrationStatus,
+      );
+      matchedUser = userById.get(String(matchedDoc.user)) || null;
+    }
+  } else if (ticketId) {
+    const targetCode = normalizeText(ticketId);
+    for (const doc of registrationDocs) {
+      const entry = (doc.events || []).find(
+        (ev) => String(ev.eventId) === String(eId) && ev.registrationStatus,
+      );
+      if (!entry) continue;
+      const user = userById.get(String(doc.user));
+      if (!user) continue;
+      if (
+        normalizeText(entry.registrationCode) === targetCode ||
+        normalizeText(entry.reference) === targetCode ||
+        normalizeText(user.uniqueID) === targetCode
+      ) {
+        matchedDoc = doc;
+        matchedEntry = entry;
+        matchedUser = user;
+        break;
+      }
+    }
+  } else if (qrEventId || fullName) {
+    const normalizedQrEventId = String(qrEventId || "").trim();
+    const normalizedName = normalizeText(fullName);
+
+    // Verify if QR eventId matches either the Event._id or a registration subdocument _id for this event
+    const isDirectEventMatch =
+      !normalizedQrEventId || normalizedQrEventId === String(eId);
+
+    for (const doc of registrationDocs) {
+      const entry = (doc.events || []).find(
+        (ev) => String(ev.eventId) === String(eId) && ev.registrationStatus,
+      );
+      if (!entry) continue;
+      const user = userById.get(String(doc.user));
+      if (!user) continue;
+
+      const isSubDocMatch =
+        normalizedQrEventId && String(entry._id) === normalizedQrEventId;
+
+      if (!isDirectEventMatch && !isSubDocMatch) {
+        continue;
+      }
+
+      if (!normalizedName || normalizeText(user.fullName) === normalizedName) {
+        matchedDoc = doc;
+        matchedEntry = entry;
+        matchedUser = user;
+        break;
+      }
+    }
+
+    if (!matchedUser && normalizedQrEventId && !isDirectEventMatch) {
+      // Check if qrEventId belongs to another event or another event's registration
+      const otherEvent = mongoose.isValidObjectId(normalizedQrEventId)
+        ? await EventModel.findById(normalizedQrEventId).select("eventTitle").lean()
+        : null;
+      if (otherEvent) {
+        return {
+          status: 400,
+          code: "WRONG_EVENT",
+          message: `This QR code is for "${otherEvent.eventTitle}", not "${event.eventTitle}".`,
+        };
+      }
+    }
+  }
+
+  if (!matchedDoc || !matchedEntry || !matchedUser) {
+    return {
+      status: 404,
+      code: "ATTENDEE_NOT_FOUND",
+      message: "No matching registration found for this event.",
+    };
+  }
+
+  const familyAssignment = await FamilyAssignmentModel.findOne({
+    eventId: eId,
+    userId: matchedUser._id,
+  })
+    .select("familyName")
+    .lean();
+
+  const alreadyCheckedIn = Boolean(matchedEntry.checkedInStatus);
+  const effectiveTime = alreadyCheckedIn
+    ? matchedEntry.checkedInTime || new Date()
+    : checkedInTime
+      ? new Date(checkedInTime)
+      : new Date();
+
+  if (!alreadyCheckedIn) {
+    await UserEventRegistrationModel.findOneAndUpdate(
+      {
+        user: matchedUser._id,
+        "events._id": matchedEntry._id,
+      },
+      {
+        $set: {
+          "events.$.checkedInStatus": true,
+          "events.$.checkedInTime": effectiveTime,
+        },
+      },
+    );
+  }
+
+  return {
+    status: 200,
+    alreadyCheckedIn,
+    event: {
+      _id: String(event._id),
+      eventTitle: event.eventTitle,
+    },
+    attendee: {
+      _id: String(matchedUser._id),
+      registrationSubId: matchedEntry._id ? String(matchedEntry._id) : null,
+      fullName: matchedUser.fullName,
+      uniqueID: matchedUser.uniqueID,
+      registrationCode: matchedEntry.registrationCode || null,
+      reference: matchedEntry.reference || null,
+      ticketId:
+        matchedEntry.reference || matchedEntry.registrationCode || null,
+      family: familyAssignment?.familyName || null,
+      archdeaconry: matchedUser.archdeaconry || null,
+      phoneNumber: matchedUser.phoneNumber || null,
+      gender: matchedUser.gender || null,
+      profilePicture: matchedUser.profilePicture || null,
+      checkedInStatus: true,
+      checkedInTime: effectiveTime,
+    },
+  };
+}
+
+async function syncOfflineCheckIns({ eventId, records = [] }) {
+  const results = [];
+  let checkedIn = 0;
+  let alreadyCheckedIn = 0;
+  let failed = 0;
+
+  for (const record of records) {
+    const res = await checkInAttendee({
+      eventId,
+      userId: record.userId,
+      ticketId: record.ticketId,
+      qrEventId: record.qrEventId,
+      fullName: record.fullName,
+      checkedInTime: record.checkedInTime,
+    });
+
+    if (res.status === 200) {
+      if (res.alreadyCheckedIn) alreadyCheckedIn += 1;
+      else checkedIn += 1;
+    } else {
+      failed += 1;
+    }
+    results.push({
+      clientId: record.clientId || null,
+      status: res.status,
+      alreadyCheckedIn: Boolean(res.alreadyCheckedIn),
+      code: res.code || null,
+      message: res.message || null,
+      attendeeId: res.attendee?._id || record.userId || null,
+    });
+  }
+
+  return {
+    processed: records.length,
+    checkedIn,
+    alreadyCheckedIn,
+    failed,
+    results,
+  };
+}
+
 module.exports = {
   getAdminDashboardStats,
   getPaginatedUsers,
   getAdminEvents,
   createAdminEvent,
   getEventRegistrations,
+  getEventCheckInRoster,
+  checkInAttendee,
+  syncOfflineCheckIns,
   exportEventRegistrationsCsv,
   exportFamilyMembersCsv,
   getHostelsSummary,

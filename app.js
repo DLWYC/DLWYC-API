@@ -26,6 +26,7 @@ const userFamilyRoutes = require("./routes/User/userFamily.js");
 const eventsRoutes = require("./routes/Events/events.js");
 const hostelRoutes = require("./routes/User/hostel.js");
 const adminRoutes = require("./routes/Admin/admin.js");
+const registrationUnitRoutes = require("./routes/RegistrationUnit/registrationUnit.js");
 const { ensureDefaultAdmin } = require("./models/admin.js");
 
 app.use("/api/auth", authenticationRoutes);
@@ -34,6 +35,7 @@ app.use("/api/family", userFamilyRoutes);
 app.use("/api/events", eventsRoutes);
 app.use("/api/room", hostelRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/registration-unit", registrationUnitRoutes);
 
 app.get("/health", (req, res) =>
   res.json({

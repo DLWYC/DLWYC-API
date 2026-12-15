@@ -43,6 +43,32 @@ const UserEventRegistrationSchema = new mongoose.Schema({
       checkedInTime: {
         type: Date,
       },
+      checkedInByOfficerId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: "registration_unit_member",
+        default: null,
+      },
+      checkedInByOfficerName: {
+        type: String,
+        default: null,
+      },
+      checkedInByOfficerUniqueID: {
+        type: String,
+        default: null,
+      },
+      checkedInMethod: {
+        type: String,
+        enum: ["QR Code", "Ticket ID", "Manual", null],
+        default: null,
+      },
+      flaggedDuplicate: {
+        type: Boolean,
+        default: false,
+      },
+      duplicateAttempts: {
+        type: Number,
+        default: 0,
+      },
       registerTime: {
         type: Date,
         default: Date.now(),
