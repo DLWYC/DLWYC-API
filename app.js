@@ -14,7 +14,13 @@ const mongoose = require("mongoose");
 const app = express();
 app.use(helmet());
 app.use(cors(corsOption));
-app.use(express.json());
+app.use(
+  express.json({
+    verify: (req, res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use(cookieParser());
 
 const PORT = config.port;
