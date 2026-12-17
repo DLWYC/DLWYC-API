@@ -6,6 +6,7 @@ const { errorHandler } = require("../utils/errorhandler");
 const jwt = require('jsonwebtoken');
 const axios = require('axios');
 const emailQueue = require("../services/emailingService");
+const { syncLeaderFamilyOnLogin } = require("../services/familyAllocator");
 
 const timestamp = Date.now();
 const formatter = new Intl.DateTimeFormat('en-US', {
@@ -45,7 +46,11 @@ const LoginController = async (req, res) => {
                return res.status(401).json({ error: "Wrong User Name Or Password" })
           }
 
-          const [accessToken, refreshToken] = await Promise.all([generateAccessToken(user), generateRefreshToken(user)])
+          const [accessToken, refreshToken] = await Promise.all([
+               generateAccessToken(user),
+               generateRefreshToken(user),
+               syncLeaderFamilyOnLogin(user._id),
+          ])
 
 
           res.cookie('accessToken', accessToken, {
@@ -114,7 +119,11 @@ const NewUserRegistrationController = async (req, res) => {
                profession: profession
           })
           
-          const [accessToken, refreshToken] = await Promise.all([generateAccessToken(user), generateRefreshToken(user)])
+          const [accessToken, refreshToken] = await Promise.all([
+               generateAccessToken(user),
+               generateRefreshToken(user),
+               syncLeaderFamilyOnLogin(user._id),
+          ])
 
 
           res.cookie('accessToken', accessToken, {
@@ -434,6 +443,7 @@ async function exchangeGoogleCodeForUser(code) {
      const [accessToken, refreshToken] = await Promise.all([
           generateAccessToken(user),
           generateRefreshToken(user),
+          syncLeaderFamilyOnLogin(user._id),
      ]);
 
      return { ok: true, user, googleEmail, accessToken, refreshToken };

@@ -31,7 +31,12 @@ const {
   eventCodeVerificationController,
 } = require("../controllers/eventsController");
 const { computeExpectedAmountKobo } = require("../services/paymentService");
-const { getMyFamily } = require("../services/familyAllocator");
+const {
+  getMyFamily,
+  ensureFamilyForRegistration,
+  syncLeaderFamilyOnLogin,
+  reconcile,
+} = require("../services/familyAllocator");
 const { getMyRoomDetails } = require("../services/hostelAllocator");
 const {
   getEventRegistrations,
@@ -235,6 +240,7 @@ test("5. Family data uniquely identifies current user (isMe: true) and places th
   const origSync = FamilyAssignmentModel.syncIndexes;
   const origEventFindById = EventModel.findById;
   const origFamAssignFindOne = FamilyAssignmentModel.findOne;
+  const origFamFindOne = FamilyModel.findOne;
   const origFamFindById = FamilyModel.findById;
   const origFamAssignFind = FamilyAssignmentModel.find;
   const origUserFind = UserModel.find;
@@ -245,6 +251,7 @@ test("5. Family data uniquely identifies current user (isMe: true) and places th
     FamilyAssignmentModel.syncIndexes = origSync;
     EventModel.findById = origEventFindById;
     FamilyAssignmentModel.findOne = origFamAssignFindOne;
+    FamilyModel.findOne = origFamFindOne;
     FamilyModel.findById = origFamFindById;
     FamilyAssignmentModel.find = origFamAssignFind;
     UserModel.find = origUserFind;
@@ -256,6 +263,7 @@ test("5. Family data uniquely identifies current user (isMe: true) and places th
 
   EventModel.findById = () => chainableLean({ _id: eventId, hasFamilies: true });
   FamilyAssignmentModel.findOne = () => chainableLean({ familyId });
+  FamilyModel.findOne = () => chainableLean(null);
   FamilyModel.findById = () =>
     chainableLean({
       _id: familyId,
@@ -394,4 +402,165 @@ test("7. Admin camp families CSV export includes family, role, and member detail
   assert.match(lines[0], /Family Code,Family Name,Role,Full Name/);
   assert.match(lines[1], /1,Eagle Family,Family Leader,Leader One,DLW-100/);
   assert.match(lines[2], /1,Eagle Family,Member,Member Two,DLW-101/);
+});
+
+test("8. Family leader and asst leader are allocated to their headed family without taking a camper seat", async (t) => {
+  const eventId = new mongoose.Types.ObjectId();
+  const asstLeaderId = new mongoose.Types.ObjectId();
+  const headedFamilyId = new mongoose.Types.ObjectId();
+
+  const origEventFindById = EventModel.findById;
+  const origUserFindById = UserModel.findById;
+  const origFamAssignFindOne = FamilyAssignmentModel.findOne;
+  const origFamAssignCreate = FamilyAssignmentModel.create;
+  const origFamFindOne = FamilyModel.findOne;
+  const origFamFindOneAndUpdate = FamilyModel.findOneAndUpdate;
+
+  t.after(() => {
+    EventModel.findById = origEventFindById;
+    UserModel.findById = origUserFindById;
+    FamilyAssignmentModel.findOne = origFamAssignFindOne;
+    FamilyAssignmentModel.create = origFamAssignCreate;
+    FamilyModel.findOne = origFamFindOne;
+    FamilyModel.findOneAndUpdate = origFamFindOneAndUpdate;
+  });
+
+  let createdPayload = null;
+  let familyCounterIncCalled = false;
+
+  EventModel.findById = () => chainableLean({ _id: eventId, hasFamilies: true });
+  UserModel.findById = () =>
+    chainableLean({ _id: asstLeaderId, archdeaconry: "Ikeja", age: 27 });
+  FamilyAssignmentModel.findOne = () => chainableLean(null);
+  FamilyModel.findOne = () =>
+    chainableLean({
+      _id: headedFamilyId,
+      name: "Restore",
+      code: 1,
+      memberCount: 60, // even when full, leader/asstLeader still gets placed without taking a seat
+      asstLeader: asstLeaderId,
+    });
+  FamilyModel.findOneAndUpdate = () => {
+    familyCounterIncCalled = true;
+    throw new Error("Should not increment family seat counters for leader");
+  };
+  FamilyAssignmentModel.create = async (doc) => {
+    createdPayload = doc;
+    return { toObject: () => doc };
+  };
+
+  const res = await ensureFamilyForRegistration({
+    eventId,
+    userId: asstLeaderId,
+    source: "payment",
+    reference: "PAY-123",
+  });
+
+  assert.equal(res.status, "allocated");
+  assert.equal(res.family.name, "Restore");
+  assert.equal(String(res.family.id), String(headedFamilyId));
+  assert.equal(familyCounterIncCalled, false);
+  assert.equal(createdPayload.source, "leader");
+  assert.equal(createdPayload.countsTowardCapacity, false);
+});
+
+test("9. Misallocated leader is corrected to their headed family on login and old seat is released", async (t) => {
+  const eventId = new mongoose.Types.ObjectId();
+  const leaderId = new mongoose.Types.ObjectId();
+  const wrongFamilyId = new mongoose.Types.ObjectId();
+  const headedFamilyId = new mongoose.Types.ObjectId();
+
+  const origEventFindById = EventModel.findById;
+  const origFamFindOne = FamilyModel.findOne;
+  const origFamAssignFindOne = FamilyAssignmentModel.findOne;
+  const origFamAssignFindOneAndUpdate = FamilyAssignmentModel.findOneAndUpdate;
+  const origFamUpdateOne = FamilyModel.updateOne;
+
+  t.after(() => {
+    EventModel.findById = origEventFindById;
+    FamilyModel.findOne = origFamFindOne;
+    FamilyAssignmentModel.findOne = origFamAssignFindOne;
+    FamilyAssignmentModel.findOneAndUpdate = origFamAssignFindOneAndUpdate;
+    FamilyModel.updateOne = origFamUpdateOne;
+  });
+
+  let releasedFilter = null;
+  let releasedUpdate = null;
+  let updatedAssignment = null;
+
+  EventModel.findById = () => chainableLean({ _id: eventId, hasFamilies: true });
+  FamilyModel.findOne = () =>
+    chainableLean({
+      _id: headedFamilyId,
+      name: "Renew",
+      code: 2,
+      leader: leaderId,
+    });
+  FamilyAssignmentModel.findOne = () =>
+    chainableLean({
+      eventId,
+      userId: leaderId,
+      familyId: wrongFamilyId,
+      familyName: "Rebuild",
+      familyCode: 3,
+      archKey: "yaba",
+      ageBand: "young_professional",
+      source: "payment",
+      countsTowardCapacity: true,
+    });
+  FamilyModel.updateOne = async (filter, update) => {
+    releasedFilter = filter;
+    releasedUpdate = update;
+    return { modifiedCount: 1 };
+  };
+  FamilyAssignmentModel.findOneAndUpdate = (_filter, update) => {
+    updatedAssignment = {
+      eventId,
+      userId: leaderId,
+      ...update.$set,
+    };
+    return chainableLean(updatedAssignment);
+  };
+
+  const res = await syncLeaderFamilyOnLogin(leaderId, eventId);
+  assert.equal(res.status, "allocated");
+  assert.equal(String(res.family.id), String(headedFamilyId));
+  assert.equal(res.family.name, "Renew");
+  assert.equal(String(releasedFilter._id), String(wrongFamilyId));
+  assert.equal(releasedUpdate.$inc.memberCount, -1);
+  assert.equal(updatedAssignment.source, "leader");
+  assert.equal(updatedAssignment.countsTowardCapacity, false);
+});
+
+test("10. reconcile() excludes leader assignments (countsTowardCapacity: false) from family counters", async (t) => {
+  const eventId = new mongoose.Types.ObjectId();
+  const famId = new mongoose.Types.ObjectId();
+
+  const origFamFind = FamilyModel.find;
+  const origFamAssignAgg = FamilyAssignmentModel.aggregate;
+
+  t.after(() => {
+    FamilyModel.find = origFamFind;
+    FamilyAssignmentModel.aggregate = origFamAssignAgg;
+  });
+
+  let aggPipeline = null;
+  FamilyModel.find = () =>
+    chainableLean([
+      {
+        _id: famId,
+        name: "Restore",
+        memberCount: 1,
+        archdeaconryCounts: { ikeja: 1 },
+        ageBandCounts: { teens: 1, university_age: 0, young_professional: 0, thirty_plus: 0, unknown: 0 },
+      },
+    ]);
+  FamilyAssignmentModel.aggregate = async (pipeline) => {
+    aggPipeline = pipeline;
+    return [{ _id: { f: famId, a: "ikeja", b: "teens" }, n: 1 }];
+  };
+
+  const report = await reconcile(eventId);
+  assert.equal(report.drift.length, 0);
+  assert.deepEqual(aggPipeline[0].$match.countsTowardCapacity, { $ne: false });
 });

@@ -17,9 +17,10 @@ const familyAssignmentSchema = new Schema(
     archdeaconry: { type: String, default: '' },
     archKey: { type: String, required: true },
     ageBand: { type: String, default: 'unknown' },
-    source: { type: String, enum: ['payment', 'code', 'free', 'backfill', 'lazy', 'admin'], default: 'payment' },
+    source: { type: String, enum: ['payment', 'code', 'free', 'backfill', 'lazy', 'admin', 'leader'], default: 'payment' },
     reference: { type: String, default: null }, // payment reference or member code, for audit
     relaxed: { type: Boolean, default: false }, // true when Rule 1 had to be relaxed for this person
+    countsTowardCapacity: { type: Boolean, default: true }, // false for family leaders/asstLeaders so they do not take up a camper seat
     // Unique per allocation attempt. Lets crash-recovery tell "my insert landed" from "another caller's row in the same family".
     claimToken: { type: String, default: null },
   },

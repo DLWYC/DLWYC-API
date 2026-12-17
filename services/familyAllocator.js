@@ -337,6 +337,142 @@ async function allocateCore({
 }
 
 /**
+ * Returns the family document if `userId` is the leader or assistant leader
+ * of any family in `eventId`, otherwise null.
+ */
+async function findHeadedFamily(eventId, userId) {
+  return FamilyModel.findOne({
+    eventId,
+    $or: [{ leader: userId }, { asstLeader: userId }],
+  })
+    .select("_id name code color memberCount leader asstLeader")
+    .lean();
+}
+
+/**
+ * Assigns a camp family leader or assistant leader to the family they head
+ * without taking up a camper seat (countsTowardCapacity: false, no counter increments).
+ * If they were previously assigned to another family (or counted toward capacity),
+ * releases the old seat and corrects their assignment to their headed family.
+ */
+async function assignLeaderToHeadedFamily({
+  eventId,
+  userId,
+  headedFamily,
+  existingRow = null,
+  archdeaconry = "",
+  age = null,
+  reference = null,
+}) {
+  const existing =
+    existingRow ||
+    (await FamilyAssignmentModel.findOne({ eventId, userId }).lean());
+
+  if (existing) {
+    const sameFamily = String(existing.familyId) === String(headedFamily._id);
+    if (sameFamily && existing.countsTowardCapacity === false) {
+      return {
+        assignment: existing,
+        family: headedFamily,
+        created: false,
+        relaxed: false,
+      };
+    }
+
+    // Free the camper seat they were previously occupying (in a wrong family or their own).
+    if (existing.countsTowardCapacity !== false) {
+      await releaseSeat({
+        familyId: existing.familyId,
+        archKey: existing.archKey,
+        ageBand: existing.ageBand,
+      });
+    }
+
+    const updated = await FamilyAssignmentModel.findOneAndUpdate(
+      { eventId, userId },
+      {
+        $set: {
+          familyId: headedFamily._id,
+          familyName: headedFamily.name,
+          familyCode: headedFamily.code,
+          source: "leader",
+          countsTowardCapacity: false,
+          relaxed: false,
+        },
+      },
+      { returnDocument: "after" },
+    ).lean();
+
+    if (updated) {
+      return {
+        assignment: updated,
+        family: headedFamily,
+        created: false,
+        relaxed: false,
+      };
+    }
+  }
+
+  const key = archKey(archdeaconry);
+  const band = computeAgeBand(age);
+  const rowData = {
+    eventId,
+    userId,
+    familyId: headedFamily._id,
+    familyName: headedFamily.name,
+    familyCode: headedFamily.code,
+    archdeaconry: archdeaconry || "",
+    archKey: key,
+    ageBand: band || "unknown",
+    source: "leader",
+    reference,
+    relaxed: false,
+    countsTowardCapacity: false,
+    claimToken: new ObjectId().toString(),
+  };
+
+  try {
+    const created = await FamilyAssignmentModel.create(rowData);
+    return {
+      assignment: created.toObject(),
+      family: headedFamily,
+      created: true,
+      relaxed: false,
+    };
+  } catch (err) {
+    if (err && err.code === 11000) {
+      const winner = await FamilyAssignmentModel.findOne({
+        eventId,
+        userId,
+      }).lean();
+      if (winner) {
+        if (
+          String(winner.familyId) !== String(headedFamily._id) ||
+          winner.countsTowardCapacity !== false
+        ) {
+          return assignLeaderToHeadedFamily({
+            eventId,
+            userId,
+            headedFamily,
+            existingRow: winner,
+            archdeaconry,
+            age,
+            reference,
+          });
+        }
+        return {
+          assignment: winner,
+          family: headedFamily,
+          created: false,
+          relaxed: false,
+        };
+      }
+    }
+    throw err;
+  }
+}
+
+/**
  * Idempotent. Safe to call any number of times, concurrently, for the same (event, user).
  */
 async function allocateFamilyForUser({
@@ -354,10 +490,23 @@ async function allocateFamilyForUser({
   eventId = toId(eventId);
   userId = toId(userId);
 
-  const existing = await FamilyAssignmentModel.findOne({
-    eventId,
-    userId,
-  }).lean();
+  const [existing, headedFamily] = await Promise.all([
+    FamilyAssignmentModel.findOne({ eventId, userId }).lean(),
+    findHeadedFamily(eventId, userId),
+  ]);
+
+  if (headedFamily) {
+    return assignLeaderToHeadedFamily({
+      eventId,
+      userId,
+      headedFamily,
+      existingRow: existing,
+      archdeaconry,
+      age,
+      reference,
+    });
+  }
+
   if (existing) {
     return {
       assignment: existing,
@@ -417,15 +566,30 @@ async function ensureFamilyForRegistration({
     const eId = toId(eventId);
     const uId = toId(userId);
 
-    // Parallelize independent lookups (1 RTT instead of 3)
-    const [event, user, existing] = await Promise.all([
+    // Parallelize independent lookups (1 RTT instead of 4)
+    const [event, user, existing, headedFamily] = await Promise.all([
       EventModel.findById(eId).select("hasFamilies").lean(),
       UserModel.findById(uId).select("archdeaconry age").lean(),
       FamilyAssignmentModel.findOne({ eventId: eId, userId: uId }).lean(),
+      findHeadedFamily(eId, uId),
     ]);
 
     if (!event || !event.hasFamilies) return { status: "not_applicable" };
     if (!user) return { status: "unallocated", code: "USER_NOT_FOUND" };
+
+    if (headedFamily) {
+      const r = await assignLeaderToHeadedFamily({
+        eventId: eId,
+        userId: uId,
+        headedFamily,
+        existingRow: existing,
+        archdeaconry: user.archdeaconry,
+        age: user.age,
+        reference,
+      });
+      return formatAllocationSuccess(r);
+    }
+
     if (existing) {
       return formatAllocationSuccess({
         assignment: existing,
@@ -454,19 +618,59 @@ async function getMyFamily({ eventId, userId }) {
   const eId = toId(eventId);
   const uId = toId(userId);
 
-  // 1. Check event eligibility and existing assignment in parallel
-  const [event, row] = await Promise.all([
+  // 1. Check event eligibility, existing assignment, and headed family in parallel
+  const [event, row, headedFamily] = await Promise.all([
     EventModel.findById(eId).select("hasFamilies").lean(),
     FamilyAssignmentModel.findOne({ eventId: eId, userId: uId })
-      .select("familyId")
+      .select("familyId archKey ageBand source countsTowardCapacity")
       .lean(),
+    findHeadedFamily(eId, uId),
   ]);
 
   if (!event) return { status: "event_not_found" };
   if (!event.hasFamilies) return { status: "not_applicable" };
 
-  // 2. Lazy allocation path (avoids re-querying EventModel & FamilyAssignmentModel)
-  if (!row?.familyId) {
+  let targetFamilyId = row?.familyId;
+
+  // 2. Leader / Asst. Leader path: always place in their headed family without taking a camper seat
+  if (headedFamily) {
+    if (!row?.familyId) {
+      const [registered, user] = await Promise.all([
+        UserEventRegistrationModel.exists({
+          user: uId,
+          events: { $elemMatch: { eventId: eId, registrationStatus: true } },
+        }),
+        UserModel.findById(uId).select("archdeaconry age").lean(),
+      ]);
+
+      if (!registered) return { status: "not_registered" };
+      if (!user) return { status: "unallocated", code: "USER_NOT_FOUND" };
+
+      try {
+        await assignLeaderToHeadedFamily({
+          eventId: eId,
+          userId: uId,
+          headedFamily,
+          archdeaconry: user.archdeaconry,
+          age: user.age,
+        });
+      } catch (err) {
+        return formatAllocationError(eId, uId, err);
+      }
+    } else if (
+      String(row.familyId) !== String(headedFamily._id) ||
+      row.countsTowardCapacity !== false
+    ) {
+      await assignLeaderToHeadedFamily({
+        eventId: eId,
+        userId: uId,
+        headedFamily,
+        existingRow: row,
+      });
+    }
+    targetFamilyId = headedFamily._id;
+  } else if (!row?.familyId) {
+    // 2b. Regular camper lazy allocation path (avoids re-querying EventModel & FamilyAssignmentModel)
     const [registered, user] = await Promise.all([
       UserEventRegistrationModel.exists({
         user: uId,
@@ -493,7 +697,7 @@ async function getMyFamily({ eventId, userId }) {
     }
   }
 
-  const familyId = toId(row.familyId);
+  const familyId = toId(targetFamilyId);
 
   // 3. Fetch family header & member IDs in parallel, then resolve all users in one indexed $in query
   const [family, memberRows] = await Promise.all([
@@ -521,8 +725,15 @@ async function getMyFamily({ eventId, userId }) {
 
   const userById = new Map(users.map((u) => [String(u._id), u]));
 
-  const resolveLeader = (id) =>
-    id ? userById.get(String(id)) || null : family?.leader ?? null;
+  const resolveLeader = (id) => {
+    if (!id) return null;
+    const u = userById.get(String(id));
+    if (!u) return null;
+    return {
+      ...u,
+      isMe: String(u._id) === String(uId),
+    };
+  };
 
   const members = [];
   for (const m of memberRows) {
@@ -614,7 +825,9 @@ async function releaseAssignment({ eventId, userId }) {
     userId: toId(userId),
   }).lean();
   if (!row) return { released: false };
-  await releaseSeat(row);
+  if (row.countsTowardCapacity !== false) {
+    await releaseSeat(row);
+  }
   return { released: true, family: publicFamily(row) };
 }
 
@@ -726,7 +939,7 @@ async function reconcile(eventId, { apply = false, now = Date.now() } = {}) {
   const [families, groups] = await Promise.all([
     FamilyModel.find({ eventId }).lean(),
     FamilyAssignmentModel.aggregate([
-      { $match: { eventId } },
+      { $match: { eventId, countsTowardCapacity: { $ne: false } } },
       {
         $group: {
           _id: { f: "$familyId", a: "$archKey", b: "$ageBand" },
@@ -880,12 +1093,20 @@ async function backfill(eventId, { limit = 500 } = {}) {
     return result;
   }
 
-  const users = await UserModel.find({
-    _id: { $in: missing.map(toId) },
-  })
-    .select("archdeaconry age")
-    .lean();
+  const [users, families] = await Promise.all([
+    UserModel.find({ _id: { $in: missing.map(toId) } })
+      .select("archdeaconry age")
+      .lean(),
+    FamilyModel.find({ eventId })
+      .select("_id name code leader asstLeader")
+      .lean(),
+  ]);
   const userMap = new Map(users.map((u) => [String(u._id), u]));
+  const headedFamilyByUser = new Map();
+  for (const fam of families) {
+    if (fam.leader) headedFamilyByUser.set(String(fam.leader), fam);
+    if (fam.asstLeader) headedFamilyByUser.set(String(fam.asstLeader), fam);
+  }
 
   const concurrency = cfg.BACKFILL_CONCURRENCY || 8;
   const outcomes = await runWithConcurrency(
@@ -895,14 +1116,23 @@ async function backfill(eventId, { limit = 500 } = {}) {
       const user = userMap.get(userId);
       if (!user) return { userId, status: "unallocated", code: "USER_NOT_FOUND" };
       try {
-        const r = await allocateCore({
-          eventId,
-          userId: toId(userId),
-          archdeaconry: user.archdeaconry,
-          age: user.age,
-          source: "backfill",
-          reference: null,
-        });
+        const headedFamily = headedFamilyByUser.get(userId);
+        const r = headedFamily
+          ? await assignLeaderToHeadedFamily({
+              eventId,
+              userId: toId(userId),
+              headedFamily,
+              archdeaconry: user.archdeaconry,
+              age: user.age,
+            })
+          : await allocateCore({
+              eventId,
+              userId: toId(userId),
+              archdeaconry: user.archdeaconry,
+              age: user.age,
+              source: "backfill",
+              reference: null,
+            });
         return { userId, ...formatAllocationSuccess(r) };
       } catch (err) {
         return { userId, ...formatAllocationError(eventId, userId, err) };
@@ -917,6 +1147,82 @@ async function backfill(eventId, { limit = 500 } = {}) {
   return result;
 }
 
+/**
+ * Called on user login. If the user is a camp family leader or assistant leader
+ * for `CAMP_EVENT_ID` and has registered/paid (or was previously misallocated),
+ * ensures they are assigned to their headed family without taking a camper seat.
+ * Never throws so login is never blocked.
+ */
+async function syncLeaderFamilyOnLogin(userId, eventId = process.env.CAMP_EVENT_ID) {
+  if (!userId || !eventId || !mongoose.isValidObjectId(eventId)) {
+    return null;
+  }
+
+  try {
+    const eId = toId(eventId);
+    const uId = toId(userId);
+
+    const [event, headedFamily] = await Promise.all([
+      EventModel.findById(eId).select("hasFamilies").lean(),
+      findHeadedFamily(eId, uId),
+    ]);
+
+    if (!event?.hasFamilies || !headedFamily) {
+      return null;
+    }
+
+    const existing = await FamilyAssignmentModel.findOne({
+      eventId: eId,
+      userId: uId,
+    }).lean();
+
+    if (existing) {
+      if (
+        String(existing.familyId) === String(headedFamily._id) &&
+        existing.countsTowardCapacity === false
+      ) {
+        return formatAllocationSuccess({
+          assignment: existing,
+          created: false,
+          relaxed: false,
+        });
+      }
+
+      const r = await assignLeaderToHeadedFamily({
+        eventId: eId,
+        userId: uId,
+        headedFamily,
+        existingRow: existing,
+      });
+      return formatAllocationSuccess(r);
+    }
+
+    const [registered, user] = await Promise.all([
+      UserEventRegistrationModel.exists({
+        user: uId,
+        events: { $elemMatch: { eventId: eId, registrationStatus: true } },
+      }),
+      UserModel.findById(uId).select("archdeaconry age").lean(),
+    ]);
+
+    if (!registered || !user) {
+      return null;
+    }
+
+    const r = await assignLeaderToHeadedFamily({
+      eventId: eId,
+      userId: uId,
+      headedFamily,
+      archdeaconry: user.archdeaconry,
+      age: user.age,
+    });
+    return formatAllocationSuccess(r);
+  } catch (err) {
+    logger.error(`[family] syncLeaderFamilyOnLogin failed for user ${userId}: ${err.message}`);
+    return null;
+  }
+}
+
 module.exports = {
   AllocationError,
   archKey,
@@ -925,6 +1231,7 @@ module.exports = {
   allocateFamilyForUser,
   ensureFamilyForRegistration,
   getMyFamily,
+  syncLeaderFamilyOnLogin,
   seedFamilies,
   releaseAssignment,
   moveAssignment,
