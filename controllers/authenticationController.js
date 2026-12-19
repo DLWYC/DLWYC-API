@@ -55,7 +55,7 @@ const LoginController = async (req, res) => {
 
           res.cookie('accessToken', accessToken, {
                ...cookieOptions,
-               maxAge: 30 * 60 * 1000
+               maxAge: 30 * 24 * 60 * 1000
           })
 
           res.cookie('refreshToken', refreshToken, {
@@ -351,7 +351,7 @@ const UserRefreshTokenController = async (req, res) => {
 
           res.cookie('accessToken', newAccessToken, {
                ...cookieOptions,
-               maxAge: 30 * 60 * 1000
+               maxAge: 30 * 24 * 60 * 1000
           })
 
           return res.status(200).json({
@@ -468,7 +468,7 @@ const GoogleAuthCallbackController = async (req, res) => {
 
           res.cookie('accessToken', result.accessToken, {
                ...cookieOptions,
-               maxAge: 30 * 60 * 1000,
+               maxAge: 30 * 24 * 60 * 1000,
           });
           res.cookie('refreshToken', result.refreshToken, {
                ...cookieOptions,
@@ -501,7 +501,7 @@ const GoogleCodeExchangeController = async (req, res) => {
 
           res.cookie('accessToken', result.accessToken, {
                ...cookieOptions,
-               maxAge: 30 * 60 * 1000,
+               maxAge: 30 * 24 * 60 * 1000,
           });
           res.cookie('refreshToken', result.refreshToken, {
                ...cookieOptions,
