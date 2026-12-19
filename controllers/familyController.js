@@ -17,7 +17,7 @@ const GetMyFamilyController = async (req, res) => {
     if (!me) return res.status(404).json({ message: "User not found" });
 
     const response = await getMyFamily({ eventId, userId: me._id });
-    console.log("response: ", response)
+    // console.log("response: ", response)
     return res
       .status(response.status === "event_not_found" ? 404 : 200)
       .json(response);
